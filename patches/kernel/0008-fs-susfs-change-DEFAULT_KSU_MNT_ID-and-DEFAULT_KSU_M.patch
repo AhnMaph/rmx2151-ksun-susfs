@@ -1,0 +1,30 @@
+From 266a7bf5903f2db34bd62694255ce36f436eeeca Mon Sep 17 00:00:00 2001
+From: sidex15 <24408329+sidex15@users.noreply.github.com>
+Date: Sun, 13 Sep 2026 19:14:09 +0800
+Subject: [PATCH 08/13] fs: susfs: change DEFAULT_KSU_MNT_ID and
+ DEFAULT_KSU_MNT_GROUP_ID to upstream values
+
+(cherry picked from commit 08caf5cffc5c9bafe9753e8fd23abeb96a47afe0)
+---
+ include/linux/susfs_def.h | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
+index f0f2c0bad..b27204531 100644
+--- a/include/linux/susfs_def.h
++++ b/include/linux/susfs_def.h
+@@ -42,9 +42,9 @@
+ #define TRY_UMOUNT_DEFAULT 0 /* used by susfs_try_umount() */
+ #define TRY_UMOUNT_DETACH 1 /* used by susfs_try_umount() */
+ 
+-#define DEFAULT_KSU_MNT_ID 500000 /* used by mount->mnt_id */
++#define DEFAULT_KSU_MNT_ID 2000000000 /* used for mounts created or single cloned by ksu process */
+ #define DEFAULT_SUS_MNT_ID_FOR_KSU_PROC_UNSHARE 1000000 /* used by vfsmount->susfs_mnt_id_backup */
+-#define DEFAULT_KSU_MNT_GROUP_ID 5000 /* used by mount->mnt_group_id */
++#define DEFAULT_KSU_MNT_GROUP_ID 200000 /* used by mount->mnt_group_id */
+ #define VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT 0x80000000 /* used for mounts that are unshared by ksu process */
+ 
+ /*
+-- 
+2.43.0
+

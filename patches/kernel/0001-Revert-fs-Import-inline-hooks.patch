@@ -1,0 +1,270 @@
+From 66d36a40493eff9cbec34196b22b2459bfc9a6b2 Mon Sep 17 00:00:00 2001
+From: builder <builder@local>
+Date: Mon, 30 Nov 2026 07:26:51 +0000
+Subject: [PATCH 01/13] Revert "fs: Import inline hooks"
+
+This reverts commit 4afe21f8fa8f6cc493ec83dcd1ffd9270335bf7c.
+---
+ drivers/input/input.c |  9 ---------
+ fs/exec.c             | 23 -----------------------
+ fs/open.c             | 19 -------------------
+ fs/read_write.c       |  9 ---------
+ fs/stat.c             | 26 --------------------------
+ kernel/reboot.c       | 10 ----------
+ kernel/sys.c          |  7 +------
+ 7 files changed, 1 insertion(+), 102 deletions(-)
+
+diff --git a/drivers/input/input.c b/drivers/input/input.c
+index ee65853b8..85e9c9649 100644
+--- a/drivers/input/input.c
++++ b/drivers/input/input.c
+@@ -377,19 +377,10 @@ static int input_get_disposition(struct input_dev *dev,
+ 	return disposition;
+ }
+ 
+-#ifdef CONFIG_KSU
+-extern struct static_key_true ksu_is_input_hook_enabled;
+-extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);
+-#endif
+-
+ static void input_handle_event(struct input_dev *dev,
+ 			       unsigned int type, unsigned int code, int value)
+ {
+ 	int disposition = input_get_disposition(dev, type, code, &value);
+-#ifdef CONFIG_KSU_SUSFS
+-	if (static_branch_unlikely(&ksu_is_input_hook_enabled))
+-		ksu_handle_input_handle_event(&type, &code, &value);
+-#endif
+ 
+ 	if (disposition != INPUT_IGNORE_EVENT && type != EV_SYN)
+ 		add_input_randomness(type, code, value);
+diff --git a/fs/exec.c b/fs/exec.c
+index 20a2c64b8..f39d1c031 100755
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -62,9 +62,6 @@
+ #include <linux/oom.h>
+ #include <linux/compat.h>
+ #include <linux/vmalloc.h>
+-#ifdef CONFIG_KSU_SUSFS
+-#include <linux/susfs_def.h>
+-#endif
+ 
+ #include <linux/uaccess.h>
+ #include <asm/mmu_context.h>
+@@ -1720,15 +1717,6 @@ static int exec_binprm(struct linux_binprm *bprm)
+ /*
+  * sys_execve() executes a new program.
+  */
+-#ifdef CONFIG_KSU_SUSFS
+-extern struct static_key_true ksu_su_compat_enabled;
+-extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
+-extern bool __ksu_is_allow_uid_for_current(uid_t uid);
+-extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
+-			void *envp, int *flags);
+-extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv,
+-				void *envp, int *flags);
+-#endif
+ static int __do_execve_file(int fd, struct filename *filename,
+ 			    struct user_arg_ptr argv,
+ 			    struct user_arg_ptr envp,
+@@ -1741,17 +1729,6 @@ static int __do_execve_file(int fd, struct filename *filename,
+ 
+ 	if (IS_ERR(filename))
+ 		return PTR_ERR(filename);
+-#ifdef CONFIG_KSU_SUSFS
+-	if (likely(susfs_is_current_proc_umounted()))
+-		goto orig_flow;
+-	if (static_branch_likely(&ksu_su_compat_enabled)) {
+-		if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted))
+-		ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
+-	else
+-		ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
+-	}
+-orig_flow:
+-#endif
+ 
+ 	/*
+ 	 * We move the actual failure in case of RLIMIT_NPROC excess from
+diff --git a/fs/open.c b/fs/open.c
+index f01032810..2360ddf81 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -31,9 +31,6 @@
+ #include <linux/ima.h>
+ #include <linux/dnotify.h>
+ #include <linux/compat.h>
+-#ifdef CONFIG_KSU_SUSFS
+-#include <linux/susfs_def.h>
+-#endif
+ #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ #include <linux/susfs_def.h>
+ #endif
+@@ -365,12 +362,6 @@ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
+  * We do this by temporarily clearing all FS-related capabilities and
+  * switching the fsuid/fsgid around to the real ones.
+  */
+-#ifdef CONFIG_KSU_SUSFS
+-extern struct static_key_true ksu_su_compat_enabled;
+-extern bool __ksu_is_allow_uid_for_current(uid_t uid);
+-extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,
+-             int *flags);
+-#endif
+ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ {
+ 	const struct cred *old_cred;
+@@ -381,16 +372,6 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ 	int res;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW;
+ 
+-#ifdef CONFIG_KSU_SUSFS
+-	if (likely(susfs_is_current_proc_umounted()))
+-		goto orig_flow;
+-	if (static_branch_likely(&ksu_su_compat_enabled))
+-		if (unlikely(__ksu_is_allow_uid_for_current(current_uid().val))) {
+-			ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+-	}
+-
+-orig_flow:
+-#endif
+ 	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
+ 		return -EINVAL;
+ 
+diff --git a/fs/read_write.c b/fs/read_write.c
+index 9f889a37d..5315c25f3 100755
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -567,19 +567,10 @@ static inline void file_pos_write(struct file *file, loff_t pos)
+ 		file->f_pos = pos;
+ }
+ 
+-#ifdef CONFIG_KSU
+-extern struct static_key_true ksu_is_init_rc_hook_enabled;
+-extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd);
+-#endif
+ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+ {
+ 	struct fd f = fdget_pos(fd);
+ 	ssize_t ret = -EBADF;
+-
+-#ifdef CONFIG_KSU
+-	if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
+-		ksu_handle_sys_read(fd);
+-#endif
+ 	if (f.file) {
+ 		loff_t pos = file_pos_read(f.file);
+ 		ret = vfs_read(f.file, buf, count, &pos);
+diff --git a/fs/stat.c b/fs/stat.c
+index 10f0123fb..481086e80 100644
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -149,11 +149,6 @@ EXPORT_SYMBOL(vfs_getattr);
+  *
+  * 0 will be returned on success, and a -ve error code if unsuccessful.
+  */
+-#ifdef CONFIG_KSU_SUSFS
+-extern struct static_key_true ksu_is_init_rc_hook_enabled;
+-extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
+-#endif // #ifdef CONFIG_KSU_SUSFS
+-
+ int vfs_statx_fd(unsigned int fd, struct kstat *stat,
+ 		 u32 request_mask, unsigned int query_flags)
+ {
+@@ -167,11 +162,6 @@ int vfs_statx_fd(unsigned int fd, struct kstat *stat,
+ 	if (f.file) {
+ 		error = vfs_getattr(&f.file->f_path, stat,
+ 				    request_mask, query_flags);
+-#ifdef CONFIG_KSU_SUSFS
+-		if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
+-			ksu_handle_vfs_fstat(fd, &stat->size);
+-#endif // #ifdef CONFIG_KSU_SUSFS
+-
+ 		fdput(f);
+ 	}
+ 	return error;
+@@ -193,12 +183,6 @@ EXPORT_SYMBOL(vfs_statx_fd);
+  *
+  * 0 will be returned on success, and a -ve error code if unsuccessful.
+  */
+-#ifdef CONFIG_KSU_SUSFS
+-extern struct static_key_true ksu_su_compat_enabled;
+-extern bool __ksu_is_allow_uid_for_current(uid_t uid);
+-extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+-#endif
+-
+ int vfs_statx(int dfd, const char __user *filename, int flags,
+ 	      struct kstat *stat, u32 request_mask)
+ {
+@@ -206,16 +190,6 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
+ 	int error = -EINVAL;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;
+ 
+-#ifdef CONFIG_KSU_SUSFS
+-	if (likely(susfs_is_current_proc_umounted()))
+-		goto orig_flow;
+-	if (static_branch_likely(&ksu_su_compat_enabled)) {
+-		if (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
+-			ksu_handle_stat(&dfd, &filename, &flags);
+-	}
+-orig_flow:
+-#endif
+-
+ 	if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |
+ 		       AT_EMPTY_PATH | KSTAT_QUERY_FLAGS)) != 0)
+ 		return -EINVAL;
+diff --git a/kernel/reboot.c b/kernel/reboot.c
+index 9607fd775..2946ed1d9 100644
+--- a/kernel/reboot.c
++++ b/kernel/reboot.c
+@@ -277,10 +277,6 @@ static DEFINE_MUTEX(reboot_mutex);
+  *
+  * reboot doesn't sync: do that yourself before calling this.
+  */
+-#ifdef CONFIG_KSU_SUSFS
+-extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
+-#endif
+-
+ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+ 		void __user *, arg)
+ {
+@@ -288,12 +284,6 @@ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+ 	char buffer[256];
+ 	int ret = 0;
+ 
+-#ifdef CONFIG_KSU_SUSFS
+-    if (system_state == SYSTEM_RUNNING) {
+-        ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+-    }
+-#endif
+-
+ 	/* We only trust the superuser with rebooting the system. */
+ 	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
+ 		return -EPERM;
+diff --git a/kernel/sys.c b/kernel/sys.c
+index 5ac911c35..644a7c8bc 100644
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -593,9 +593,6 @@ SYSCALL_DEFINE1(setuid, uid_t, uid)
+ 	return retval;
+ }
+ 
+-#ifdef CONFIG_KSU_SUSFS
+-extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);
+-#endif
+ 
+ /*
+  * This function implements a generic ability to update ruid, euid,
+@@ -608,9 +605,7 @@ SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
+ 	struct cred *new;
+ 	int retval;
+ 	kuid_t kruid, keuid, ksuid;
+-#ifdef CONFIG_KSU_SUSFS
+-       (void)ksu_handle_setresuid(ruid, euid, suid);
+-#endif
++
+ 	kruid = make_kuid(ns, ruid);
+ 	keuid = make_kuid(ns, euid);
+ 	ksuid = make_kuid(ns, suid);
+-- 
+2.43.0
+

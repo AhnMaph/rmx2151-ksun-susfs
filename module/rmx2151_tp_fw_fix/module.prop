@@ -1,0 +1,6 @@
+id=rmx2151_tp_fw_fix
+name=RMX2151 touch firmware fix (NT36672C)
+version=v3
+versionCode=3
+author=rmx2151-ksun-susfs
+description=Strips the Oplus FwUp header from the phone's own stock touch firmware and overlays it so the custom kernel's Novatek driver can load it. RAM-only firmware load; remove the module to undo. Tested on the Tianma panel only.

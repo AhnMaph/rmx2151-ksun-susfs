@@ -1,0 +1,42 @@
+From 67a01242611da8e92601060b31ca7532e60577dc Mon Sep 17 00:00:00 2001
+From: Ansh <singhansh64321@gmail.com>
+Date: Sat, 17 Oct 2026 17:10:00 +0000
+Subject: [PATCH 10/13] susfs: add dummy wrappers for legacy v1.x hook
+ compatibility
+
+KernelSU-Next's setuid_hook.c still contains legacy calls to
+susfs_set_current_proc_no_su() and
+susfs_set_current_proc_umounted_for_zygote_next().
+
+Since SuSFS v2.3.0 deprecated these specific process markers
+in favor of unified umount gating, they were removed from
+susfs_def.h, causing implicit declaration build errors.
+
+Add empty inline dummy functions to susfs_def.h to satisfy
+the compiler and preserve compatibility with upstream KSU/Next
+without needing to patch the submodule directly.
+
+Signed-off-by: Ansh <singhansh64321@gmail.com>
+(cherry picked from commit 8e5e583ef05b3047506612babc6703942b9d2372)
+---
+ include/linux/susfs_def.h | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
+index b27204531..a82236247 100644
+--- a/include/linux/susfs_def.h
++++ b/include/linux/susfs_def.h
+@@ -91,7 +91,9 @@ static inline bool susfs_is_current_proc_umounted(void) {
+ static inline void susfs_set_current_proc_umounted(void) {
+ 	set_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED);
+ }
+-
++/* Dummy functions to satisfy KernelSU-Next backward compatibility with SuSFS v1.x */
++static inline void susfs_set_current_proc_no_su(void) {}
++static inline void susfs_set_current_proc_umounted_for_zygote_next(void) {}
+ static inline bool susfs_is_current_proc_umounted_app(void) {
+ 	return (test_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED) &&
+ 			current_uid().val >= 10000);
+-- 
+2.43.0
+

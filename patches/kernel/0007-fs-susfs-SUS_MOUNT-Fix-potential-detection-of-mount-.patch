@@ -1,0 +1,71 @@
+From a4ec797b440126ccfaf5b10dafdaeec3ec723700 Mon Sep 17 00:00:00 2001
+From: simonpunk <simonpunk2016@gmail.com>
+Date: Sun, 13 Sep 2026 18:52:56 +0800
+Subject: [PATCH 07/13] fs: susfs: SUS_MOUNT: Fix potential detection of mount
+ minor dev gap - The detection was public by JingMatrix Demo app, see
+ https://github.com/JingMatrix/Demo/commit/15e71acddb773b45b6c6821dfcc0e7eba85ec8f2
+
+- The fix here is to simply increase the default dev minor to a higer value "(1 << 12)" for all ksu mounts.
+
+(cherry picked from commit 40572c64a622bf7c6dd5f17810d598114e8880b3)
+---
+ fs/super.c                | 21 +++++++++++++++++++++
+ include/linux/susfs_def.h |  1 +
+ 2 files changed, 22 insertions(+)
+
+diff --git a/fs/super.c b/fs/super.c
+index b1fa625c8..6a28bb79e 100644
+--- a/fs/super.c
++++ b/fs/super.c
+@@ -36,8 +36,15 @@
+ #include <linux/fsnotify.h>
+ #include <linux/lockdep.h>
+ #include <linux/user_namespace.h>
++#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#include <linux/susfs_def.h>
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ #include "internal.h"
+ 
++#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++extern bool susfs_is_current_ksu_domain(void);
++extern bool susfs_is_sdcard_android_data_decrypted;
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ 
+ static LIST_HEAD(super_blocks);
+ static DEFINE_SPINLOCK(sb_lock);
+@@ -972,6 +979,20 @@ int get_anon_bdev(dev_t *p)
+ {
+ 	int dev;
+ 
++#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++	if (!READ_ONCE(susfs_is_sdcard_android_data_decrypted) && susfs_is_current_ksu_domain()) {
++		dev = ida_alloc_range(&unnamed_dev_ida, DEFAULT_KSU_MNT_MINOR_DEV, (1 << MINORBITS) - 1,
++			GFP_ATOMIC);
++		if (dev == -ENOSPC)
++			dev = -EMFILE;
++		if (dev < 0)
++			return dev;
++
++		*p = MKDEV(0, dev);
++		return 0;
++	}
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++
+ 	/*
+ 	 * Many userspace utilities consider an FSID of 0 invalid.
+ 	 * Always return at least 1 from get_anon_bdev.
+diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
+index f08a5ce45..f0f2c0bad 100644
+--- a/include/linux/susfs_def.h
++++ b/include/linux/susfs_def.h
+@@ -78,6 +78,7 @@
+ #define ND_FLAGS_LOOKUP_LAST		0x2000000
+  
+ #define MAGIC_MOUNT_WORKDIR "/debug_ramdisk/workdir"
++#define DEFAULT_KSU_MNT_MINOR_DEV (1 << 12) /* should be way enough, here minor(dev) begins with 4097 */
+ 
+ #ifndef FUSE_SUPER_MAGIC
+ #define FUSE_SUPER_MAGIC 0x65735546
+-- 
+2.43.0
+

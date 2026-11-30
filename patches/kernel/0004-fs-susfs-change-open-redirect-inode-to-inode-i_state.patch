@@ -1,0 +1,28 @@
+From 439b55a3cc6bb70cef20ebf8fa0256b76f96081c Mon Sep 17 00:00:00 2001
+From: sidex15 <24408329+sidex15@users.noreply.github.com>
+Date: Sat, 12 Sep 2026 23:22:06 +0800
+Subject: [PATCH 04/13] fs: susfs: change open redirect inode to inode->i_state
+
+(cherry picked from commit 45d26a9ef1e2474e21f331113bd6ea20577d1642)
+---
+ fs/susfs.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/fs/susfs.c b/fs/susfs.c
+index 5fea2e2da..e04399d31 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -928,8 +928,8 @@ void susfs_add_open_redirect(void __user **user_info) {
+ 		hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_target->node, new_entry_target->target_ino);
+ 		hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_redirected->node, new_entry_redirected->target_ino);
+ 		// we need to mark both target and redirected path inode just for spoofing readlink as well
+-		set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_mapping->flags);
+-		set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_mapping->flags);
++		set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_state);
++		set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_state);
+ 		mutex_unlock(&susfs_mutex_lock_open_redirect);
+ 		synchronize_rcu();
+ 		if (is_second_dup_found)
+-- 
+2.43.0
+

@@ -1,0 +1,30 @@
+From da4de6ec31586be15de586a3fa9c740e3c4053ab Mon Sep 17 00:00:00 2001
+From: simonpunk <simonpunk2016@gmail.com>
+Date: Sat, 12 Sep 2026 23:34:08 +0800
+Subject: [PATCH 06/13] fs: susfs: OPEN_REDIRECT: Fix potential UAF bug
+
+- See https://github.com/sidex15/susfs4ksu-module/issues/235
+
+open_redirect hlist is protected by the SRCU, so it has to use synchronize_srcu() to sync with its own domain instead of the global synchronize_rcu(), or else it will never wait for an SRCU read-side critical section to finish.
+
+(cherry picked from commit b198334f6771227bf3bd2981cb51f32aa94716d6)
+---
+ fs/susfs.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/susfs.c b/fs/susfs.c
+index c2ef2aabd..03dd4d288 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -936,7 +936,7 @@ void susfs_add_open_redirect(void __user **user_info) {
+ 		set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_state);
+ 		set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_state);
+ 		mutex_unlock(&susfs_mutex_lock_open_redirect);
+-		synchronize_rcu();
++		synchronize_srcu(&susfs_srcu_open_redirect);
+ 		if (is_second_dup_found)
+ 			kfree(tmp_entry_redirected);
+ 		kfree(tmp_entry_target);
+-- 
+2.43.0
+

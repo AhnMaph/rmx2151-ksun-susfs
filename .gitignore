@@ -1,0 +1,5 @@
+out/
+release-assets/
+*.img
+*.gz
+.DS_Store

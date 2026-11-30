@@ -1,0 +1,539 @@
+From c750579cbe20e10d20de399c749339a4787d53bb Mon Sep 17 00:00:00 2001
+From: builder <builder@local>
+Date: Mon, 30 Nov 2026 07:50:55 +0000
+Subject: [PATCH 12/13] fs: susfs: apply v2.3.0 call-site changes (cf1fd5e,
+ 9a05e90) from lineage-23.2-KSUN
+
+---
+ fs/namespace.c      | 19 +++++++++---
+ fs/notify/fdinfo.c  | 35 ++++++++++++++++++----
+ fs/proc/fd.c        | 49 +++++++++++++++++--------------
+ fs/proc/task_mmu.c  | 36 ++++++++++-------------
+ fs/proc_namespace.c |  6 ++--
+ fs/stat.c           | 47 ++++++++++++++++++++++++++----
+ fs/statfs.c         | 71 +++++++++++++++++++++++++++++++--------------
+ 7 files changed, 182 insertions(+), 81 deletions(-)
+
+diff --git a/fs/namespace.c b/fs/namespace.c
+index b0bdb9eca..1de76a0c6 100644
+--- a/fs/namespace.c
++++ b/fs/namespace.c
+@@ -26,9 +26,9 @@
+ #include <linux/bootmem.h>
+ #include <linux/task_work.h>
+ #include <linux/sched/task.h>
+-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#ifdef CONFIG_KSU_SUSFS
+ #include <linux/susfs_def.h>
+-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#endif // #ifdef CONFIG_KSU_SUSFS
+ 
+ #include "pnode.h"
+ #include "internal.h"
+@@ -818,6 +818,17 @@ struct mount *__lookup_mnt(struct vfsmount *mnt, struct dentry *dentry)
+ 	struct hlist_head *head = m_hash(mnt, dentry);
+ 	struct mount *p;
+ 
++#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++	// - Spoof __lookup_mnt() for any process marked with TIF_PROC_UMOUNTED (zygote
++	//   spawned app or zygote_next spawned process). Return the legit (non-sus)
++	//   mount so these processes never traverse the sus mounts, without us having
++	//   to actually umount them.
++	if (susfs_is_current_proc_umounted()) {
++		hlist_for_each_entry_rcu(p, head, mnt_hash)
++			if (p->mnt_id < DEFAULT_KSU_MNT_ID && &p->mnt_parent->mnt == mnt && p->mnt_mountpoint == dentry)
++				return p;
++	}
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ 	hlist_for_each_entry_rcu(p, head, mnt_hash)
+ 		if (&p->mnt_parent->mnt == mnt && p->mnt_mountpoint == dentry)
+ 			return p;
+@@ -3814,7 +3825,7 @@ const struct proc_ns_operations mntns_operations = {
+ 	.owner		= mntns_owner,
+ };
+ 
+-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#ifdef CONFIG_KSU_SUSFS
+ /* - To retrieve the non sus mount id from mount */
+ int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt) {
+ 	struct mount *mnt = orig_mnt;
+@@ -3843,4 +3854,4 @@ struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt) {
+ 	unlock_mount_hash();
+ 	return &mnt->mnt;
+ }
+-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#endif // #ifdef CONFIG_KSU_SUSFS
+diff --git a/fs/notify/fdinfo.c b/fs/notify/fdinfo.c
+index caa638fb0..26b38e6e6 100644
+--- a/fs/notify/fdinfo.c
++++ b/fs/notify/fdinfo.c
+@@ -13,18 +13,23 @@
+ #include <linux/seq_file.h>
+ #include <linux/proc_fs.h>
+ #include <linux/exportfs.h>
+-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#ifdef CONFIG_KSU_SUSFS
+ #include <linux/susfs_def.h>
+ #endif
+ 
+ #include "inotify/inotify.h"
+ #include "../fs/mount.h"
+ 
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
++extern void susfs_sus_kstat_spoof_inotify_fdinfo(unsigned long *out_target_ino, dev_t *out_target_dev);
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++
+ #if defined(CONFIG_PROC_FS)
+ 
+ #if defined(CONFIG_INOTIFY_USER) || defined(CONFIG_FANOTIFY)
+ 
+-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+ static void show_fdinfo(struct seq_file *m, struct file *f,
+ 			void (*show)(struct seq_file *m,
+ 				     struct fsnotify_mark *mark,
+@@ -40,7 +45,7 @@ static void show_fdinfo(struct seq_file *m, struct file *f,
+ 
+ 	mutex_lock(&group->mark_mutex);
+ 	list_for_each_entry(mark, &group->marks_list, g_list) {
+-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+ 		show(m, mark, f);
+ #else
+ 		show(m, mark);
+@@ -86,7 +91,7 @@ static void show_mark_fhandle(struct seq_file *m, struct inode *inode)
+ 
+ #ifdef CONFIG_INOTIFY_USER
+ 
+-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+ static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)
+ #else
+ static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
+@@ -104,6 +109,27 @@ static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
+ 	inode_mark = container_of(mark, struct inotify_inode_mark, fsn_mark);
+ 	inode = igrab(mark->connector->inode);
+ 	if (inode) {
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++		/* - SUS_KSTAT spoofs the inotify fdinfo (ino/sdev) for app-uid processes,
++		 *   covering what OPEN_REDIRECT/SUS_MOUNT alone could not fully hide.
++		 */
++		if (susfs_is_current_app_uid()) {
++			bool is_fuse = false;
++			if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
++				unsigned long ino = inode->i_ino;
++				dev_t dev = inode->i_sb->s_dev;
++				susfs_sus_kstat_spoof_inotify_fdinfo(&ino, &dev);
++				seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",
++						inode_mark->wd, ino, dev,
++						inotify_mark_user_mask(mark));
++				show_mark_fhandle(m, inode);
++				seq_putc(m, '\n');
++				iput(inode);
++				return;
++			}
++		}
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ 		mnt = real_mount(file->f_path.mnt);
+ 		if (likely(susfs_is_current_proc_umounted()) &&
+@@ -130,7 +156,6 @@ static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
+ 					inotify_mark_user_mask(mark));
+ 			show_mark_fhandle(m, path.dentry->d_inode);
+ 			seq_putc(m, '\n');
+-			iput(inode);
+ 			path_put(&path);
+ 			kfree(pathname);
+ 			iput(inode);
+diff --git a/fs/proc/fd.c b/fs/proc/fd.c
+index 194a2a356..32e948b31 100644
+--- a/fs/proc/fd.c
++++ b/fs/proc/fd.c
+@@ -12,7 +12,7 @@
+ #include <linux/fs.h>
+ 
+ #include <linux/proc_fs.h>
+-#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
++#ifdef CONFIG_KSU_SUSFS
+ #include <linux/susfs_def.h>
+ #endif
+ 
+@@ -24,9 +24,10 @@
+ extern int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt);
+ #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ 
+-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-extern int susfs_open_redirect_spoof_seq_show(struct inode *inode, int *out_mnt_id, unsigned long *out_ino);
+-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
++extern void susfs_sus_kstat_spoof_proc_fd_seq_show(int *out_target_mnt_id, unsigned long *out_target_ino, dev_t target_dev);
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ 
+ static int seq_show(struct seq_file *m, void *v)
+ {
+@@ -37,10 +38,6 @@ static int seq_show(struct seq_file *m, void *v)
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ 	struct mount *mnt = NULL;
+ #endif
+-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-	int mnt_id = 0;
+-	unsigned long ino = 0;
+-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 
+ 	task = get_proc_task(m->private);
+ 	if (!task)
+@@ -71,6 +68,27 @@ static int seq_show(struct seq_file *m, void *v)
+ 	if (ret)
+ 		return ret;
+ 
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++	/* - SUS_KSTAT spoofs /proc/<pid>/fdinfo/<fd> (mnt_id + ino) for app-uid
++	 *   processes. It also covers what OPEN_REDIRECT used to spoof here, so a
++	 *   redirected path that must stay hidden should be added to SUS_KSTAT too.
++	 */
++	if (susfs_is_current_app_uid()) {
++		struct inode *inode = file_inode(file);
++		bool is_fuse = false;
++		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
++			int mnt_id = real_mount(file->f_path.mnt)->mnt_id;
++			unsigned long ino = inode->i_ino;
++			susfs_sus_kstat_spoof_proc_fd_seq_show(&mnt_id, &ino, inode->i_sb->s_dev);
++			seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
++					(long long)file->f_pos, f_flags,
++					mnt_id,
++					ino);
++			goto bypass_orig_flow;
++		}
++	}
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ 	mnt = real_mount(file->f_path.mnt);
+ 	if (likely(susfs_is_current_proc_umounted()) &&
+@@ -105,21 +123,10 @@ static int seq_show(struct seq_file *m, void *v)
+ out_kfree:
+ 		kfree(pathname);
+ 	}
++orig_flow:
+ #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-	if (SUSFS_IS_INODE_OPEN_REDIRECT(file_inode(file))) {
+-		if (susfs_open_redirect_spoof_seq_show(file_inode(file), &mnt_id, &ino))
+-			goto orig_flow;
+-		seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
+-				(long long)file->f_pos, f_flags,
+-				mnt_id,
+-				ino);
+-		goto bypass_orig_flow;
+-	}
+-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 
+-#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
+-orig_flow:
++#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+ 	seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
+ 			(long long)file->f_pos, f_flags,
+ 			real_mount(file->f_path.mnt)->mnt_id,
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index b13a8a69b..e82233b64 100755
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -33,7 +33,8 @@
+ extern void susfs_show_map_vma_spoofer(struct inode *inode, dev_t *out_dev, unsigned long *out_ino);
+ #endif
+ #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-extern int susfs_open_redirect_spoof_show_map_vma(struct inode *inode, unsigned long *out_ino, dev_t *out_dev, char *spoofed_name);
++extern struct srcu_struct susfs_srcu_open_redirect;
++extern int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned long *out_ino, dev_t *out_dev, char **out_spoofed_name);
+ #endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 
+ #define SEQ_PUT_DEC(str, val) \
+@@ -380,18 +381,27 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
+ 	const char *name = NULL;
+ 
+ 	struct dentry *dentry;
+-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-	char *spoofed_redirected_name = NULL;
+-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIREC
+ 
+ 	if (file) {
+ 		struct inode *inode = file_inode(vma->vm_file);
+ #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 		if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {
+-			if (!susfs_open_redirect_spoof_show_map_vma(inode, &ino, &dev, spoofed_redirected_name)) {
++			char *spoofed_redirected_name = NULL;
++			int srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);
++			int ret = susfs_open_redirect_spoof_show_map_vma_srcu(inode, &ino, &dev, &spoofed_redirected_name);
++			if (!ret) {
+ 				pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;
+-				goto orig_flow;
++				start = vma->vm_start;
++				end = vma->vm_end;
++				show_vma_header_prefix(m, start, end, flags, pgoff, dev, ino);
++				seq_pad(m, ' ');
++				if (spoofed_redirected_name)
++					seq_puts(m, spoofed_redirected_name);
++				seq_putc(m, '\n');
++				srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
++				return;
+ 			}
++			srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
+ 		}
+ #endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 
+@@ -419,10 +429,6 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
+ 		}
+ 	}
+ 
+-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-orig_flow:
+-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-
+ 	start = vma->vm_start;
+ 	end = vma->vm_end;
+ 	show_vma_header_prefix(m, start, end, flags, pgoff, dev, ino);
+@@ -431,16 +437,6 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
+ 	 * Print the dentry name for named mappings, and a
+ 	 * special [heap] marker for the heap:
+ 	 */
+-
+-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-	if (spoofed_redirected_name) {
+-		seq_pad(m, ' ');
+-		seq_puts(m, spoofed_redirected_name);
+-		seq_putc(m, '\n');
+-		kfree(spoofed_redirected_name);
+-		return;
+-	}
+-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 	if (file) {
+ 		seq_pad(m, ' ');
+ 		seq_file_path(m, file, "\n");
+diff --git a/fs/proc_namespace.c b/fs/proc_namespace.c
+index 47817677a..0e3a3d55d 100644
+--- a/fs/proc_namespace.c
++++ b/fs/proc_namespace.c
+@@ -467,7 +467,7 @@ static int mounts_release(struct inode *inode, struct file *file)
+ static int mounts_open(struct inode *inode, struct file *file)
+ {
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+-	if (static_branch_unlikely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
++	if (static_branch_likely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
+ 		if (likely(!susfs_is_current_ksu_domain()))
+ 			return mounts_open_common(inode, file, susfs_show_vfsmnt);
+ 	}
+@@ -478,7 +478,7 @@ static int mounts_open(struct inode *inode, struct file *file)
+ static int mountinfo_open(struct inode *inode, struct file *file)
+ {
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+-	if (static_branch_unlikely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
++	if (static_branch_likely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
+ 		if (likely(!susfs_is_current_ksu_domain()))
+ 			return mounts_open_common(inode, file, susfs_show_mountinfo);
+ 	}
+@@ -489,7 +489,7 @@ static int mountinfo_open(struct inode *inode, struct file *file)
+ static int mountstats_open(struct inode *inode, struct file *file)
+ {
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+-	if (static_branch_unlikely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
++	if (static_branch_likely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
+ 		if (likely(!susfs_is_current_ksu_domain()))
+ 			return mounts_open_common(inode, file, susfs_show_vfsstat);
+ 	}
+diff --git a/fs/stat.c b/fs/stat.c
+index 5f72c0a57..8d945eaaa 100644
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -35,7 +35,8 @@
+  * operation is supplied.
+  */
+ #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+-extern void susfs_generic_fillattr_spoofer(struct inode *inode, struct kstat *stat);
++extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
++extern void susfs_generic_fillattr_spoofer(struct inode *inode, struct kstat *stat, u32 result_mask);
+ #endif
+ 
+ void generic_fillattr(struct inode *inode, struct kstat *stat)
+@@ -53,9 +54,6 @@ void generic_fillattr(struct inode *inode, struct kstat *stat)
+ 	stat->ctime = inode->i_ctime;
+ 	stat->blksize = i_blocksize(inode);
+ 	stat->blocks = inode->i_blocks;
+-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+-	susfs_generic_fillattr_spoofer(inode, stat);
+-#endif
+ 
+ 	if (IS_NOATIME(inode))
+ 		stat->result_mask &= ~STATX_ATIME;
+@@ -86,15 +84,52 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
+ 	stat->result_mask |= STATX_BASIC_STATS;
+ 	request_mask &= STATX_ALL;
+ 	query_flags &= KSTAT_QUERY_FLAGS;
++
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++	/* - SUS_KSTAT is effective for any app-uid process (uid % 100000 >= 10000),
++	 *   independent of whether the process was umounted. We only tag result_mask
++	 *   here; the actual spoofing happens after ->getattr()/generic_fillattr().
++	 * - Note: on 4.14 struct kstat has no mnt_id member and there is no STATX_MNT_ID,
++	 *   so the mnt_id spoofing that upstream does here is a no-op and omitted.
++	 */
++	if (susfs_is_current_app_uid()) {
++		bool is_fuse = false;
++		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
++			if (!is_fuse)
++				stat->result_mask |= STATX_SUS_KSTAT;
++			else
++				stat->result_mask |= STATX_SUS_KSTAT_FUSE;
++		}
++	}
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++
+ 	if (inode->i_op->getattr)
+ #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ 	{
+ 		int err = inode->i_op->getattr(path, stat, request_mask,
+ 					    query_flags);
+-		if (!err)
+-			susfs_generic_fillattr_spoofer(inode, stat);
++		if (!err) {
++			if (stat->result_mask & STATX_SUS_KSTAT)
++				susfs_generic_fillattr_spoofer(inode, stat, STATX_SUS_KSTAT);
++			else if (stat->result_mask & STATX_SUS_KSTAT_FUSE)
++				susfs_generic_fillattr_spoofer(inode, stat, STATX_SUS_KSTAT_FUSE);
++		}
++		/* never let our internal request marks leak to userspace (stx_mask) */
++		stat->result_mask &= ~(STATX_SUS_KSTAT | STATX_SUS_KSTAT_FUSE);
+ 		return err;
+ 	}
++	if (stat->result_mask & STATX_SUS_KSTAT) {
++		generic_fillattr(inode, stat);
++		susfs_generic_fillattr_spoofer(inode, stat, STATX_SUS_KSTAT);
++		stat->result_mask &= ~(STATX_SUS_KSTAT | STATX_SUS_KSTAT_FUSE);
++		return 0;
++	}
++	if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {
++		generic_fillattr(inode, stat);
++		susfs_generic_fillattr_spoofer(inode, stat, STATX_SUS_KSTAT_FUSE);
++		stat->result_mask &= ~(STATX_SUS_KSTAT | STATX_SUS_KSTAT_FUSE);
++		return 0;
++	}
+ #else
+ 		return inode->i_op->getattr(path, stat, request_mask,
+ 					    query_flags);
+diff --git a/fs/statfs.c b/fs/statfs.c
+index 0b6c6b1d4..00bff559a 100644
+--- a/fs/statfs.c
++++ b/fs/statfs.c
+@@ -9,7 +9,7 @@
+ #include <linux/security.h>
+ #include <linux/uaccess.h>
+ #include <linux/compat.h>
+-#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
++#ifdef CONFIG_KSU_SUSFS
+ #include <linux/susfs_def.h>
+ #endif
+ #include "internal.h"
+@@ -70,39 +70,66 @@ static int statfs_by_dentry(struct dentry *dentry, struct kstatfs *buf)
+ 	return retval;
+ }
+ 
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
++extern int susfs_sus_kstat_spoof_vfs_statfs(struct inode *inode, struct kstatfs *buf, bool *is_fuse);
++
++/* - Like statfs_by_dentry(), but if the inode is flagged SUS_KSTAT we copy the
++ *   pre-computed spoofed kstatfs of the underlying (non-sus) mount instead of
++ *   calling the real ->statfs(). OPEN_REDIRECT no longer spoofs statfs itself;
++ *   redirected paths that must stay hidden should also be added to SUS_KSTAT.
++ */
++static int susfs_statfs_by_dentry(struct dentry *dentry, struct kstatfs *buf, bool *is_fuse)
++{
++	int retval;
++
++	if (!dentry->d_sb->s_op->statfs)
++		return -ENOSYS;
++
++	memset(buf, 0, sizeof(*buf));
++	retval = security_sb_statfs(dentry);
++	if (retval)
++		return retval;
++	if (!susfs_sus_kstat_spoof_vfs_statfs(d_backing_inode(dentry), buf, is_fuse))
++		goto bypass_orig_flow;
++	retval = dentry->d_sb->s_op->statfs(dentry, buf);
++bypass_orig_flow:
++	if (retval == 0 && buf->f_frsize == 0)
++		buf->f_frsize = buf->f_bsize;
++	return retval;
++}
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ extern struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt);
+ #endif //#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ 
+-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-extern int susfs_open_redirect_spoof_vfs_statfs(struct inode *inode, struct kstatfs *buf);
+-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-
+ int vfs_statfs(const struct path *path, struct kstatfs *buf)
+ {
+ 	int error;
+-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+-	struct vfsmount *no_sus_vfsmnt = NULL;
+-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+-	struct inode *inode = path->dentry->d_inode;
+ 
+-	if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {
+-		if (susfs_open_redirect_spoof_vfs_statfs(inode, buf))
+-			goto orig_flow;
+-		return 0;
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++	if (susfs_is_current_app_uid()) {
++		struct inode *inode = d_backing_inode(path->dentry);
++		bool is_fuse = false;
++		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
++			error = susfs_statfs_by_dentry(path->dentry, buf, &is_fuse);
++			goto bypass_orig_flow;
++		}
+ 	}
+-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ 
+ #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+-	if (likely(susfs_is_current_proc_umounted() && path->mnt)) {
++	if (likely(susfs_is_current_proc_umounted())) {
++		struct vfsmount *no_sus_vfsmnt = NULL;
+ 		no_sus_vfsmnt = susfs_get_non_sus_vfsmnt_from_vfsmnt(path->mnt);
+ 		if (path->mnt == no_sus_vfsmnt) {
+ 			dput(no_sus_vfsmnt->mnt_root);
+ 			mntput(no_sus_vfsmnt);
+-			goto orig_flow;
+-	}
+-	error = statfs_by_dentry(no_sus_vfsmnt->mnt_root, buf);
++			error = statfs_by_dentry(path->dentry, buf);
++			goto bypass_orig_flow;
++		}
++		error = statfs_by_dentry(no_sus_vfsmnt->mnt_root, buf);
+ 		if (!error)
+ 			buf->f_flags = calculate_f_flags(no_sus_vfsmnt);
+ 		dput(no_sus_vfsmnt->mnt_root);
+@@ -111,10 +138,10 @@ int vfs_statfs(const struct path *path, struct kstatfs *buf)
+ 	}
+ #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+ 
+-#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
+-orig_flow:
+-#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
+ 	error = statfs_by_dentry(path->dentry, buf);
++#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
++bypass_orig_flow:
++#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+ 	if (!error)
+ 		buf->f_flags = calculate_f_flags(path->mnt);
+ 	return error;
+-- 
+2.43.0
+
